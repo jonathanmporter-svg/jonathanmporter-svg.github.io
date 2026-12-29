@@ -177,6 +177,7 @@
     <div id="answer-text"></div>
 
     <div id="score">Score: 0</div>
+    <button id="retake-button" type="button" onclick="retakeQuiz()" style="margin-top: 12px; background: #666;">Retake Quiz</button>
   </div>
 
   <script>
@@ -344,11 +345,63 @@
       }
     ];
 
+    const STORAGE_KEY = "those_that_left_us_2026_v1";
+
     let currentQuestion = 0;
     let score = 0;
     let hintUsed = false;
+    let answered = false;
+    let completed = false;
+    let lastUserAnswer = "";
+    let lastIsCorrect = false;
     let imageLoadToken = 0;
     const preloadedImages = new Set();
+
+    function saveState() {
+      try {
+        const state = {
+          version: 1,
+          questionCount: quiz.length,
+          currentQuestion,
+          score,
+          hintUsed,
+          answered,
+          completed,
+          lastUserAnswer,
+          lastIsCorrect
+        };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch (err) {
+        console.warn("Could not save quiz state:", err);
+      }
+    }
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return false;
+        const s = JSON.parse(raw);
+        if (s.version !== 1 || s.questionCount !== quiz.length) return false;
+
+        currentQuestion = Math.min(Math.max(0, Number(s.currentQuestion) || 0), quiz.length - 1);
+        score = Number(s.score) || 0;
+        hintUsed = Boolean(s.hintUsed);
+        answered = Boolean(s.answered);
+        completed = Boolean(s.completed);
+        lastUserAnswer = typeof s.lastUserAnswer === "string" ? s.lastUserAnswer : "";
+        lastIsCorrect = Boolean(s.lastIsCorrect);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function retakeQuiz() {
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+      } catch {}
+      location.reload();
+    }
 
     function levenshtein(a, b) {
       const matrix = Array.from({ length: a.length + 1 }, () => []);
@@ -436,14 +489,52 @@
       }
     }
 
-    function loadQuestion() {
+    function showCompletedScreen() {
+      document.getElementById("quiz-container").innerHTML =
+        `<h2>Quiz Complete!</h2>
+         <p>Your final score is <strong>${score}</strong> out of <strong>${quiz.length * 2}</strong>.</p>
+         <button type="button" onclick="retakeQuiz()" style="margin-top: 12px;">Retake Quiz</button>`;
+    }
+
+    function renderAnsweredState() {
+      const q = quiz[currentQuestion];
+      const acceptableAnswers = q.answers.map(a => a.toLowerCase());
+
+      if (lastIsCorrect) {
+        document.getElementById("feedback").textContent = "✅ Correct!";
+      } else {
+        document.getElementById("feedback").textContent =
+          `❌ Incorrect. Acceptable answers were: ${acceptableAnswers.join(", ")}.`;
+      }
+
+      document.getElementById("answer-input").value = lastUserAnswer;
+      document.getElementById("answer-input").disabled = true;
+      document.getElementById("submit-button").disabled = true;
+      document.getElementById("hint-button").disabled = true;
+
+      const answerFrame = document.getElementById("answer-frame");
+      const answerImg = document.getElementById("answer-image");
+      setFrameImage(answerFrame, answerImg, q.answerImage);
+      document.getElementById("answer-text").textContent = q.answerText;
+
+      const nextBtn = document.getElementById("next-button");
+      nextBtn.textContent = currentQuestion === quiz.length - 1 ? "Get Final Scores" : "Next Question";
+      nextBtn.style.display = "inline-block";
+    }
+
+    function loadQuestion(isRestoring = false) {
+      if (completed) {
+        showCompletedScreen();
+        return;
+      }
+
       const q = quiz[currentQuestion];
       const questionFrame = document.getElementById("question-frame");
       const questionImg = document.getElementById("question-image");
       const answerFrame = document.getElementById("answer-frame");
       const answerImg = document.getElementById("answer-image");
 
-      // Reset answer frame immediately
+      // Reset answer frame
       answerImg.onload = null;
       answerImg.onerror = null;
       answerImg.style.display = "none";
@@ -451,68 +542,81 @@
       answerFrame.classList.remove("is-loading", "is-loaded");
       answerFrame.style.display = "none";
 
+      if (!isRestoring) {
+        hintUsed = false;
+        answered = false;
+        lastUserAnswer = "";
+        lastIsCorrect = false;
+      }
+
       document.getElementById("question-text").textContent = q.questionText;
-      document.getElementById("question-text").style.display = "none";
-      document.getElementById("answer-input").value = "";
+      document.getElementById("question-text").style.display = hintUsed ? "block" : "none";
+      document.getElementById("answer-input").value = lastUserAnswer;
+      document.getElementById("answer-input").disabled = answered;
       document.getElementById("feedback").textContent = "";
       document.getElementById("answer-text").textContent = "";
       document.getElementById("question-number").textContent =
         `Question ${currentQuestion + 1} of ${quiz.length}`;
+      document.getElementById("score").textContent = `Score: ${score}`;
       document.getElementById("next-button").style.display = "none";
       document.getElementById("next-button").textContent = "Next Question";
-      document.getElementById("submit-button").disabled = false;
-      hintUsed = false;
-      updateProgress();
+      document.getElementById("submit-button").disabled = answered;
+      document.getElementById("hint-button").disabled = answered;
 
+      updateProgress();
       setFrameImage(questionFrame, questionImg, q.image, () => preloadAround(currentQuestion));
+
+      if (answered) {
+        renderAnsweredState();
+      }
     }
 
     function showHint() {
       document.getElementById("question-text").style.display = "block";
       hintUsed = true;
+      saveState();
     }
 
     function submitAnswer() {
-      const userAnswer = document.getElementById("answer-input").value.trim().toLowerCase();
+      if (answered) return; // Prevent double-scoring
+
+      const rawInput = document.getElementById("answer-input").value.trim();
+      const userAnswer = rawInput.toLowerCase();
       const acceptableAnswers = quiz[currentQuestion].answers.map(a => a.toLowerCase());
 
-      const isCorrect = acceptableAnswers.some(ans => isCloseEnough(userAnswer, ans));
+      lastUserAnswer = rawInput;
+      lastIsCorrect = acceptableAnswers.some(ans => isCloseEnough(userAnswer, ans));
+      answered = true;
 
-      if (isCorrect) {
+      if (lastIsCorrect) {
         score += hintUsed ? 1 : 2;
-        document.getElementById("feedback").textContent = "✅ Correct!";
-      } else {
-        document.getElementById("feedback").textContent =
-          `❌ Incorrect. Acceptable answers were: ${acceptableAnswers.join(", ")}.`;
       }
 
       document.getElementById("score").textContent = `Score: ${score}`;
-
-      const answerFrame = document.getElementById("answer-frame");
-      const answerImg = document.getElementById("answer-image");
-      setFrameImage(answerFrame, answerImg, quiz[currentQuestion].answerImage);
-
-      document.getElementById("answer-text").textContent = quiz[currentQuestion].answerText;
-      document.getElementById("submit-button").disabled = true;
-
-      if (currentQuestion === quiz.length - 1) {
-        document.getElementById("next-button").textContent = "Get Final Scores";
-      }
-      document.getElementById("next-button").style.display = "inline-block";
+      saveState();
+      renderAnsweredState();
     }
 
     function nextQuestion() {
       if (currentQuestion < quiz.length - 1) {
         currentQuestion++;
-        loadQuestion();
+        hintUsed = false;
+        answered = false;
+        lastUserAnswer = "";
+        lastIsCorrect = false;
+        saveState();
+        loadQuestion(true);
       } else {
-        document.getElementById("quiz-container").innerHTML =
-          `<h2>Quiz Complete!</h2>
-           <p>Your final score is ${score} out of ${quiz.length * 2}.</p>`;
+        completed = true;
+        saveState();
+        showCompletedScreen();
       }
     }
 
-    window.onload = loadQuestion;
+    window.onload = () => {
+      const restored = loadState();
+      loadQuestion(restored);
+    };
   </script>
 </body>
 </html>
